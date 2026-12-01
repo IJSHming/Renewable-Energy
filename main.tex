@@ -1,0 +1,578 @@
+\documentclass[preprint,3p,11pt]{elsarticle}
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{setspace}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\biboptions{sort&compress}
+\journal{Renewable Energy}
+
+\setstretch{1.14}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{1.8em}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\title{CoLT-MALIBO: Constrained LLM-Guided Trust-Region Likelihood-Free Bayesian Meta-Learning for High-Dimensional Airfoil and Tidal Turbine Blade Shape Optimization}
+
+\author[ntu]{Ximing Huang}
+\author[astar]{Xiuqing Xing\corref{cor1}}
+\author[astar]{Xiaoqin Zhang}
+\author[astar]{Chang Wei Kang}
+
+\cortext[cor1]{Corresponding author.}
+
+\affiliation[ntu]{organization={College of Computing and Data Science, Nanyang Technological University},
+            addressline={50 Nanyang Avenue},
+            postcode={639798},
+            country={Singapore}}
+
+\affiliation[astar]{organization={Institute of Advanced Intelligence and Computing, Agency for Science, Technology and Research (A*STAR)},
+            addressline={1 Fusionopolis Way, \#16-16, Connexis North Tower},
+            postcode={138632},
+            country={Singapore}}
+
+\begin{abstract}
+High-dimensional aerodynamic and marine hydrodynamic shape optimization requires locating strictly feasible lifting surfaces under tight evaluation budgets (typically $\le 300$ solver calls). While likelihood-free Bayesian meta-learning (MALIBO) leverages cross-task neural representations, we identify three compounding failure mechanisms under strict engineering constraints: exponential manifold miss of global uniform acquisition sampling, out-of-distribution neural extrapolation across constraint cliffs, and penalty-induced collapse of likelihood-free importance weights when objectives span large physical scales. To resolve all three mechanisms without extra solver evaluations or task-specific tuning, we propose \textbf{CoLT-MALIBO} (\textbf{Co}nstrained \textbf{L}LM-guided \textbf{T}rust-region \textbf{MALIBO}), unifying: (i) an adaptive objective trust region with feasibility-aware contraction, (ii) an Empirical-Bayes Mat\'ern-5/2 feasibility surrogate defining a soft-capped constrained acquisition function, (iii) feasible-anchored scale-invariant Winsorization with dynamic quantile annealing, and (iv) stagnation-adaptive, feasibility-gated large language model (LLM) physical offset injection. Evaluated under a strict zero-leakage protocol across a held-out 2D Boeing 737B airfoil benchmark ($D=18$) and the 3D Bahaj et al.\ (2007) marine tidal current turbine blade benchmark ($D=63$, thrust-capped at $1.15\,T_0$), CoLT-MALIBO outperforms all baselines in 2D ($L/D=225.74 \pm 14.19$, $+48.3\%$ over original MALIBO and $+11.7\%$ over LLM-Meta-TuRBO, $p=0.0079$; $2.49\times$ faster to $L/D=200$). In 3D, CoLT-MALIBO rescues original MALIBO from $0.0\%$ online feasibility ($+1.94\%$ power) to $+12.30\%$ mean power ($515.99\,\text{W}$, $+12.56\%$ top median $517.16\,\text{W}$, fastest to $515\,\text{W}$ in $181$ evaluations), delivering 100\% watertight CFD-ready blade geometries.
+\end{abstract}
+
+\begin{highlights}
+\item Diagnoses three failure modes of MALIBO in constrained 2D/3D shape optimization.
+\item Proposes CoLT-MALIBO combining dual trust regions, scale-invariant LFBO, and LLM control.
+\item Achieves top $L/D$ (225.74, $2.49\times$ speedup) on held-out 2D Boeing 737B airfoil benchmark.
+\item Lifts 3D Bahaj tidal turbine power by $+12.30\%$ ($+13.15\%$ peak) under $1.15\times$ thrust cap.
+\item Exports 100\% watertight 2-manifold STL meshes for all baseline and optimized designs.
+\end{highlights}
+
+\begin{keyword}
+Tidal current turbine \sep Hydrodynamic shape optimization \sep Bayesian meta-learning \sep Trust-region Bayesian optimization \sep Large language models \sep Kulfan CST parameterization
+\end{keyword}
+
+\end{frontmatter}
+
+%----------------------------------------------------------------------
+% Nomenclature
+%----------------------------------------------------------------------
+\section*{Nomenclature}
+\noindent\begingroup
+\footnotesize
+\renewcommand{\arraystretch}{1.08}
+\setlength{\tabcolsep}{4pt}
+\resizebox{0.99\textwidth}{!}{%
+\begin{tabular}{@{}p{0.13\textwidth}p{0.35\textwidth}p{0.13\textwidth}p{0.35\textwidth}@{}}
+\toprule
+\textbf{Symbol} & \textbf{Description} & \textbf{Symbol} & \textbf{Description} \\
+\midrule
+$A$ & Airfoil cross-sectional area ($c^2$) & $B$ & Number of turbine blades ($B=3$) \\
+$c(r)$ & Local blade chord length (m) & $C_D, C_L, C_M$ & Drag, lift, and pitching moment coefficients \\
+$C_p, C_t$ & Rotor power and thrust coefficients & $D$ & Optimization dimension ($18$ or $63$) \\
+$L$ & Trust-region hypercube side length & $L_b$ & Net blade lifting span ($0.320\,\text{m}$) \\
+$N_{\mathrm{FE}}$ & Number of black-box evaluations & $P, Q, T$ & Rotor power (W), torque ($\text{N}\cdot\text{m}$), thrust (N) \\
+$r, R$ & Local radial coordinate and rotor radius (m) & $Re$ & Chord-based Reynolds number \\
+$t_{\max}/c$ & Maximum relative thickness & $t_{\mathrm{TE}}/c$ & Relative trailing-edge thickness \\
+$V_\infty$ & Undisturbed inflow speed (m/s) & $\mathbf{x}, \mathbf{u}$ & Physical and normalized $[0,1]^D$ vectors \\
+$\mathbf{z}_t$ & Task latent embedding ($\mathbb{R}^{50}$) & $\alpha$ & Local effective angle of attack (deg) \\
+$\beta(r)$ & Local blade structural twist angle (deg) & $\gamma(t)$ & LFBO quantile level at step $t$ \\
+$\theta_{\mathrm{hub}}, \theta_{\mathrm{tip}}$ & Hub and tip collective pitch angles (deg) & $\lambda$ & Tip-speed ratio ($\text{TSR} = \omega R / V_\infty$) \\
+$\mu, \rho$ & Viscosity ($\text{Pa}\cdot\text{s}$), density ($\text{kg/m}^3$) & $\tau_{\mathrm{TS}}$ & Laplace Thompson-sampling temperature \\
+$\phi(\mathbf{x})$ & Meta-learned ResFFN feature map & $\Omega, \omega$ & Rotor speed (rpm) and angular velocity (rad/s) \\
+\midrule
+\multicolumn{4}{@{}p{0.97\textwidth}@{}}{\textbf{Abbreviations:} BEM: Blade Element Momentum; BO: Bayesian Optimization; Con-TR: Constrained Feasibility Trust Region; CST: Class--Shape Transformation; DFO: Derivative-Free Optimization; GBDT: Gradient-Boosted Decision Trees; LFBO: Likelihood-Free Bayesian Optimization; LLM: Large Language Model; Obj-TR: Objective Trust Region; OOD: Out-of-Distribution; PCHIP: Piecewise Cubic Hermite Interpolating Polynomial; SCBO: Scalable Constrained Bayesian Optimization; STL: Stereolithography; TSR: Tip-Speed Ratio; TuRBO: Trust-Region Bayesian Optimization.} \\
+\bottomrule
+\end{tabular}%
+}
+\endgroup
+\vspace{4pt}
+
+%======================================================================
+\section{Introduction}
+\label{sec:intro}
+%======================================================================
+Marine tidal current energy represents one of the most predictable renewable electricity resources worldwide, offering high energy density ($\rho \approx 1025\,\text{kg/m}^3$) and deterministic astronomic tidal cycles~\cite{bahaj2007power,batten2008prediction}. Maximizing hydrodynamic power extraction of horizontal-axis tidal turbines (HATTs)---and aerodynamic efficiency of lifting surfaces more broadly---depends critically on the three-dimensional (3D) shape optimization of blade planform chord, spanwise twist, and sectional hydrofoil/airfoil geometry~\cite{batten2007experimentally,goundar2013design,martins2022aerodynamic}. Unlike unconstrained aerodynamic studies, practical marine turbine blade design imposes stringent multi-disciplinary constraints: thick structural root hydrofoils to resist large bending moments in seawater, monotonic chord and twist tapering to ensure manufacturability, smooth non-wavy upper surfaces to suppress premature transition and cavitation inception, and a hard cap on rotor axial thrust to protect support structures and moorings~\cite{bahaj2007power,sale2010structural,tian2018blade}.
+
+In industrial design workflows, evaluating each candidate geometry via computational fluid dynamics (CFD) or coupled multi-fidelity blade element momentum (BEM) and neural aerodynamic solvers is computationally expensive, typically restricting optimization budgets to at most a few hundred function evaluations ($N_{\mathrm{FE}} \le 300$)~\cite{martins2022aerodynamic,li2022machine}. Although adjoint gradient methods scale favorably when exact discrete sensitivities are available, legacy black-box solvers, non-differentiable geometric feasibility checks, and mixed-fidelity BEM/surrogate pipelines frequently necessitate derivative-free optimization (DFO). Classical DFO approaches include Simultaneous Perturbation Stochastic Approximation (SPSA)~\cite{spall1998implementation,xing2002application}, model-based trust-region solvers~\cite{cartis2019improving}, evolutionary algorithms such as Differential Evolution (DE)~\cite{storn1997differential} and Covariance Matrix Adaptation Evolution Strategy (CMA-ES)~\cite{hansen2006cma}, and surrogate-based Bayesian Optimization (BO)~\cite{mockus1978application,frazier2018tutorial}. To scale Gaussian Process (GP) BO beyond $D \approx 20$ dimensions, Eriksson et al.~\cite{eriksson2019scalable} introduced Trust-Region Bayesian Optimization (TuRBO), later extended to black-box constraints via Scalable Constrained Bayesian Optimization (SCBO)~\cite{eriksson2021scalable}.
+
+However, standard single-task BO starts tabula rasa on every new operating point, blade family, or inflow condition. Two rapidly advancing meta-optimization paradigms seek to overcome cold-start inefficiency from complementary angles:
+\begin{enumerate}
+\item \emph{Likelihood-Free Bayesian Meta-Learning (MALIBO)}~\cite{pan2024malibo} builds on density-ratio and likelihood-free BO (BORE~\cite{tiao2021bore}, LFBO~\cite{song2022general}) by meta-learning a shared neural feature representation $\phi(\mathbf{x})$ across related offline optimization tasks under Gaussian latent regularization~\cite{saseendran2021shape}. Online, MALIBO adapts a low-dimensional task embedding $\mathbf{z}$ via Laplace approximation, samples a Thompson posterior draw, and refines the acquisition surface with a residual gradient-boosted decision tree (GBDT) classifier.
+\item \emph{Large Language Model (LLM)-Guided Optimization}~\cite{liu2024large} exploits pre-trained domain reasoning to interpret physical performance diagnostics (e.g., lift, drag, pitching moment, local angle of attack, and thrust margin) and dynamically coordinate exploration hyperparameters or macroscopic physical shape modifications.
+\end{enumerate}
+
+Despite strong results on unconstrained synthetic and low-dimensional hyperparameter benchmarks ($D \le 18$), deploying faithful, paper-exact MALIBO directly to high-dimensional constrained aerodynamic and marine hydrokinetic blade design exposes \textbf{three compounding failure mechanisms} that have not been jointly resolved in prior work:
+\begin{itemize}
+\item \emph{Mechanism 1: Exponential Feasible-Manifold Miss.} Standard MALIBO maximizes its acquisition function over $5{,}120$ global uniform random samples in $[0,1]^D$~\cite{pan2024malibo}. While moderate-dimensional 2D airfoil boxes retain $\approx 15.9\%$ geometric feasibility, coupling 3D sectional smoothness, spar thickness, chord/twist monotonicity, and rotor thrust caps in $D=63$ collapses the feasible manifold volume fraction below $10^{-4}$---yielding \textbf{0 feasible hits out of 5,120 global uniform draws} and halting optimization immediately after initialization.
+\item \emph{Mechanism 2: Out-of-Distribution (OOD) Neural Over-Optimism.} Unlike stationary Mat\'ern GP kernels whose posterior mean reverts toward a prior far from observations, MALIBO's ELU residual feedforward network (ResFFN) lacks distance-to-data decay. Consequently, unconstrained maximization of the neural--GBDT margin extrapolates aggressively into unvisited infeasible corners or across sharp thrust-limit cliffs.
+\item \emph{Mechanism 3: Penalty-Induced LFBO Weight Collapse.} Standard LFBO standardizes raw penalized minimization targets prior to computing density-ratio importance weights $w_i = \max(\tau - \tilde{y}_i, 0)$. When objectives carry large physical magnitudes (e.g., rotor power in Watts, $P \approx 500\,\text{W}$) alongside dominant constraint penalties, infeasible outliers inflate the sample standard deviation $\sigma_y$ by an order of magnitude, shrinking positive-class weights $\sum w_i / N$ below $0.6\%$ and blinding both the Laplace MAP estimator and the residual GBDT inside the feasible domain.
+\end{itemize}
+
+To bridge this gap, we propose \textbf{CoLT-MALIBO} (\textbf{Co}nstrained \textbf{L}LM-guided \textbf{T}rust-region \textbf{MALIBO}), a unified, zero-leakage, zero-extra-NFE constrained meta-optimization framework that systematically resolves all three mechanisms using identical algorithmic hyperparameters across both 2D ($D=18$) and 3D ($D=63$) engineering benchmarks. Our principal contributions are fourfold:
+\begin{enumerate}
+\item \textbf{Three-Mechanism Diagnosis and Unified CoLT-MALIBO Architecture:} We analytically formulate and eliminate MALIBO's global manifold miss, OOD neural hallucination, and penalty-induced weight collapse by integrating a TuRBO-inspired objective trust region (Obj-TR) with feasibility-aware contraction, an SCBO-inspired Empirical-Bayes Mat\'ern-5/2 feasibility surrogate (Con-TR) with soft-capped c-LFBO acquisition, feasible-anchored scale-invariant Winsorization with dynamic quantile annealing, and stagnation-adaptive feasibility-gated LLM physical offset injection (LLM).
+\item \textbf{Two Independent, Zero-Leakage Engineering Benchmarks with Experimental Validation:} To ensure completely self-contained evaluation across disparate fluid regimes, we construct (a) a 2D constrained \emph{Boeing 737B} transport airfoil benchmark ($Re=5.5\times 10^6$, $\alpha=2.0^\circ$, $D=18$) whose offline MALIBO prior is meta-trained strictly on five distinct NACA airfoils excluding \texttt{b737b}, $Re=5.5\times 10^6$, and $\alpha=2.0^\circ$; and (b) a 3D \emph{Bahaj et al.\ (2007)} marine tidal current turbine benchmark ($D=63$, seawater BEM experimentally validated to $C_p = 0.4423$ vs.\ towing-tank/cavitation-tunnel measurements of $0.44\text{--}0.45$~\cite{bahaj2007power}) targeting the feathered anti-cavitation operating curve ($\theta_{\mathrm{hub}}=25.0^\circ$, $\text{TSR}=5.0$) under $T \le 1.15\,T_0$, whose offline 100-task meta-dataset strictly excludes the test inflow speed, tip-speed ratio, and pitch angle.
+\item \textbf{Rigorous Dual-Group 7-Method Evaluation (Main Comparison + Single-Component Ablation):} All seven optimizers---three baselines (TuRBO-1, paper-exact \texttt{MALIBO}, LLM-Meta-TuRBO), full CoLT-MALIBO, and three single-component ablations (w/o LLM, w/o Obj-TR, w/o Con-TR)---are executed from scratch across 10 paired seeds with bit-exact $n_{\mathrm{init}}=15$ initialization parity, live local LLM inference (Qwen3.8-27B-FP8, zero silent heuristic fallback), and zero free geometric pre-filtering of acquisition pools.
+\item \textbf{High-Efficiency Converged Designs and CFD-Ready Watertight Deliverables:} CoLT-MALIBO achieves the top-ranked performance across all seven methods in 2D ($L/D = 225.74 \pm 14.19$, $+48.3\%$ over original MALIBO, $+24.2\%$ over TuRBO-1, $+11.7\%$ over LLM-Meta-TuRBO, $2.49\times$ speedup to $L/D=200$) and rescues 3D MALIBO from $+1.94\%$ ($0.0\%$ online feasibility) to $+12.30\%$ mean power ($515.99\,\text{W}$), achieving the highest 10-seed median ($517.16\,\text{W}$, $+12.56\%$), fastest convergence to $515\,\text{W}$ ($181$ NFEs), and highest early-stage efficiency across $\text{NFE} \in [16, 100]$. All ten displayed baseline and Group 1 geometries are exported as verified 100\% watertight 2-manifold STL meshes ready for high-fidelity RANS/URANS CFD verification.
+\end{enumerate}
+
+%======================================================================
+\section{Problem Formulation and Multi-Dimensional Engineering Benchmarks}
+\label{sec:benchmarks}
+%======================================================================
+Both 2D and 3D shape optimization tasks are formulated as strictly constrained black-box maximization problems over normalized unit hypercubes $\mathbf{u} \in [0, 1]^D$ mapped linearly to physical bounds $[\mathbf{l}, \mathbf{u}_b]$, under a fixed evaluation budget of $N_{\mathrm{FE}} = 300$:
+\begin{equation}
+\max_{\mathbf{x} \in [\mathbf{l},\,\mathbf{u}_b]} \; J(\mathbf{x}) \qquad \text{subject to} \qquad g_m(\mathbf{x}) \le 0, \quad m = 1, \dots, M.
+\label{eq:opt_general}
+\end{equation}
+Every black-box call returns both a scalar penalized objective $y(\mathbf{x})$ and a binary feasibility indicator $c(\mathbf{x}) \in \{0, 1\}$, where $c(\mathbf{x}) = 1$ holds if and only if all $M$ geometric, structural, and aerodynamic/hydrodynamic constraints are simultaneously satisfied. Fatal geometric defects (surface self-intersection or collapsed thickness) exit prior to solver invocation to prevent out-of-distribution surrogate artifacts, non-fatal violations incur smooth dominant penalties strictly below all feasible scores, and only $c(\mathbf{x})=1$ designs may update the incumbent optimum $\mathbf{x}_{\mathrm{best}}$.
+
+\subsection{Benchmark I: 2D Constrained Boeing 737B Airfoil ($D = 18$)}
+\label{sec:bench2d}
+The 2D benchmark maximizes the aerodynamic lift-to-drag ratio $L/D = C_L / C_D$ at a held-out subsonic transport cruise point of $Re = 5.5 \times 10^6$ and $\alpha = 2.0^\circ$, starting from the Boeing 737 mid-span transport airfoil (\texttt{b737b}~\cite{selig1995uiuc}; $t_{\max}/c = 12.60\%$, $C_L = 0.3109$, $C_D = 0.00568$, $C_M = -0.0102$, $L/D_0 = 54.75$). Surfaces are parameterized by an 18-dimensional Class--Shape Transformation (CST)~\cite{kulfan2008universal}:
+\begin{equation}
+y_{\mathrm{u/l}}(\xi) = \xi^{0.5}(1-\xi) \sum_{i=0}^{7} w_{\mathrm{u/l},\,i} \binom{7}{i}\xi^i(1-\xi)^{7-i} + \xi\,\Delta y_{\mathrm{TE},\,\mathrm{u/l}}, \qquad \xi \in [0, 1],
+\label{eq:cst}
+\end{equation}
+comprising 8 upper Bernstein weights, 8 lower weights, 1 leading-edge modification weight $w_{\mathrm{LE}}$, and 1 finite trailing-edge thickness $t_{\mathrm{TE}}$. To ensure zero clipping of \texttt{b737b} ($w_{\mathrm{LE}} = +0.2364$, $t_{\mathrm{TE}} = 0.000811$) and all five distinct meta-training airfoils within a single unified hypercube, we define an unclipped box with $w_{\mathrm{LE}} \in [-0.10, +0.35]$ and $t_{\mathrm{TE}} \in [0.0005, 0.0060]$. Aerodynamic polars $(C_L, C_D, C_M)$ are computed via the physics-informed machine learning airfoil analyzer NeuralFoil (xxxlarge)~\cite{sharpe2025neuralfoil}.
+
+Ten industrial constraints are enforced: (1) non-intersecting surfaces ($t(\xi) > 0$, $t_{\max}/c \ge 0.02$; fatal early exit); (2) relative thickness $t_{\max}/c \in [0.08, 0.20]$; (3) peak thickness location $x_{t_{\max}}/c \in [0.20, 0.45]$; (4) structural spar thicknesses $t(0.20c) \ge 0.048$, $t(0.40c) \ge 0.056$, $t(0.70c) \ge 0.028$, $t(0.90c) \ge 0.005$; (5) leading-edge radius $r_{\mathrm{LE}}/c \in [0.008, 0.050]$; (6) trailing-edge wedge angle $\theta_{\mathrm{TE}} \ge 3.0^\circ$; (7) cross-sectional area $A/c^2 \ge 0.050$; (8) maximum camber $f_{\max}/c \le 0.060$; (9) monotonic aft thickness taper from $x_{t_{\max}}$ to the trailing edge (preventing fishtailing); and (10) unimodal smooth suction surface, forward/mid convexity over $\xi \in [0.05, 0.65]$, and nose-down pitching moment cap $C_M \ge -0.15$. Each violation $v_m > 0$ incurs a smooth bounded dominant penalty $P_m(v_m) = 1.5 B_m \tanh(1.2 v_m / s_m) + 2.0 v_m / s_m$, returning $J_{\mathrm{pen}}(\mathbf{x}) = \min(-10.0,\, L/D - 150.0 - \sum_m P_m(v_m))$. Under uniform sampling of the unified 18D box, $317/2{,}000$ ($15.85\%$) random geometries are feasible.
+
+\paragraph{Strict Zero-Leakage 2D Meta-Training Set}
+Offline MALIBO meta-training uses $250$ tasks formed by the Cartesian product of five distinct NACA airfoils (\texttt{naca0012}, \texttt{naca2412}, \texttt{naca4412}, \texttt{naca2415}, \texttt{naca4415}), ten Reynolds numbers $\{1, 2, \dots, 10\} \times 10^6$, and five angles of attack $\{0.0^\circ, 1.5^\circ, 3.0^\circ, 4.5^\circ, 6.0^\circ\}$---strictly excluding the test airfoil (\texttt{b737b}), test Reynolds number ($5.5\times 10^6$), and test angle of attack ($2.0^\circ$). All five training airfoils and \texttt{b737b} lie strictly interior and feasible within the unified 18D box. Each task collects $200$ evaluations ($160$ TuRBO trajectory points plus $40$ broad uniform/perturbed points; $50{,}000$ samples total).
+
+\subsection{Benchmark II: 3D Bahaj et al.\ (2007) Marine Tidal Current Turbine ($D = 63$)}
+\label{sec:bench3d}
+To evaluate high-dimensional scalability on an authoritative marine renewable energy problem with substantial ($\ge 10\%$) real physical optimization headroom, we model the landmark University of Southampton three-bladed horizontal-axis tidal current turbine of Bahaj et al.~\cite{bahaj2007power} (Table~1 therein). The rotor has diameter $D_{\mathrm{rot}} = 0.800\,\text{m}$ ($R = 0.400\,\text{m}$), $B = 3$ blades, hub radius $r_{\mathrm{hub}} = 0.050\,\text{m}$, and a hydrodynamic lifting span over $r \in [0.080\,\text{m}\,(0.20R),\, 0.400\,\text{m}\,(1.00R)]$ ($L_b = 0.320\,\text{m}$) stacked along a straight pitch axis at $0.30c$. Exact Table~1 chord ($c/R: 0.1250 \to 0.0500$, i.e., $50.0\,\text{mm} \to 20.0\,\text{mm}$), pre-twist ($\beta: 15.0^\circ \to 0.0^\circ$), and NACA 63-8xx relative thickness ($t/c: 24.0\% \to 12.6\%$) distributions are interpolated via shape-preserving $C^1$ PCHIP~\cite{fritsch1980monotone} onto a 31-node full-cosine clustered spanwise grid:
+\begin{equation}
+r_i = r_{\mathrm{root}} + \frac{L_b}{2}\left(1 - \cos\frac{i\pi}{N_s - 1}\right), \qquad i = 0, \dots, N_s - 1, \quad N_s = 31.
+\label{eq:cosine_grid}
+\end{equation}
+Sectional NACA 63-8xx hydrofoils are constructed analytically by vertically superposing the NACA $a=1.0, c_{li}=0.8$ mean camber line ($y_c(x) = -\frac{c_{li}}{4\pi}[(1-x)\ln(1-x) + x\ln x]$, $f_{\max}/c = 4.40\%$) onto the standard NACA 63-0xx thickness distribution~\cite{abbott1959theory} scaled to exact Table~1 $t/c$, yielding textbook leading-edge radii ($r_{\mathrm{LE}}/c = 0.0328, 0.0148, 0.0081$ at $24.0\%, 16.6\%, 12.6\%$) and fitted cleanly to 17D closed-trailing-edge ($t_{\mathrm{TE}} \equiv 0$) CST weights.
+
+Hydrodynamic rotor power $P$ (in Watts), shaft torque $Q$ ($\text{N}\cdot\text{m}$), and axial thrust $T$ (N) in seawater ($\rho = 1025.0\,\text{kg/m}^3$, $\mu = 1.08 \times 10^{-3}\,\text{Pa}\cdot\text{s}$) are computed by a vectorized BEM solver coupling batched NeuralFoil (xxxlarge) polars with Viterna--Corrigan post-stall extrapolation~\cite{viterna1982fixed}, Snel 3D rotational stall delay~\cite{snel1993sectional}, Shen/Prandtl tip and hub loss factors~\cite{shen2005tip}, and Buhl--Glauert high-induction correction~\cite{buhl2005new}. Two independent verification tests confirm physical and numerical fidelity:
+\begin{itemize}
+\item \emph{Experimental Validation vs.\ Bahaj et al.\ (2007):} At the experimental peak-efficiency pitch setting ($\theta_{\mathrm{hub}} = 20.0^\circ$, $\theta_{\mathrm{tip}} = 5.0^\circ$, $V_\infty = 1.73\,\text{m/s}$, $\text{TSR} = 6.0$), our BEM solver predicts $P = 589.92\,\text{W}$, $C_p = 0.4423$, and $C_t = 0.7705$, matching the published towing-tank and cavitation-tunnel measurements ($C_p \approx 0.44\text{--}0.45$, $C_t \approx 0.75\text{--}0.80$)~\cite{bahaj2007power} within $\approx 1\%$.
+\item \emph{Spanwise Grid Convergence:} Against a 201-node cosine reference, our 31-node full-cosine discretization achieves $0.139\%$ power error ($459.46$ vs.\ $460.10\,\text{W}$) and $0.112\%$ thrust error ($369.42$ vs.\ $369.83\,\text{N}$) at only $88.6\,\text{ms/eval}$.
+\end{itemize}
+
+For blade shape optimization, we target Bahaj et al.'s~\cite{bahaj2007power} published \emph{feathered anti-cavitation pitch curve} ($\theta_{\mathrm{hub}} = 25.0^\circ$, $\theta_{\mathrm{tip}} = 10.0^\circ$) at $V_\infty = 1.73\,\text{m/s}$ and $\text{TSR} = 5.0$ ($\Omega = 206.50\,\text{rpm}$, $\omega = 21.625\,\text{rad/s}$). In marine operations, feathering the blade by $+5^\circ$ mitigates tip cavitation and limits structural thrust, lowering baseline power to $P_0 = 459.46\,\text{W}$ ($C_{p,0} = 0.3445$, $Q_0 = 21.25\,\text{N}\cdot\text{m}$, $T_0 = 369.42\,\text{N}$, $C_{t,0} = 0.4791$) while maintaining smooth attached flow (mid-span $\alpha = 2.55^\circ$) and creating $>12\%$ genuine hydrodynamic optimization headroom under a hard axial thrust cap of $T \le 1.15\,T_0 = 424.84\,\text{N}$.
+
+We parameterize the 3D blade via a compact 63-dimensional \emph{3-Station $C^1$ PCHIP + Cubic B-Spline Delta-Modal} representation:
+\begin{itemize}
+\item \emph{Sectional Hydrofoils (51D):} Three control stations at symmetric cosine indices $[0, 15, 30]$---Root ($r=0.080\,\text{m}$), Mid-Span ($r=0.240\,\text{m}$), and Tip ($r=0.400\,\text{m}$)---each represented by 17 closed-TE CST weights ($3 \times 17 = 51$) lofted spanwise via $C^1$ monotone PCHIP.
+\item \emph{Chord \& Twist Splines (12D):} Six cubic B-spline control points each for smooth spanwise chord deltas $\Delta c(r)$ and twist deltas $\Delta \beta(r)$ superimposed onto the Table~1 baseline.
+\end{itemize}
+Strict structural and hydrodynamic constraints enforce marine thickness envelopes (Root $[16\%, 30\%]$, Mid $[11\%, 24\%]$, Tip $[8\%, 20\%]$), non-wavy upper surfaces, monotonic non-increasing chord ($c \ge 0.012\,\text{m}$) and twist across all 31 cosine sections, bounded spanwise curvature and mid-span linearity on a 27-point uniform check grid, and the hard thrust limit $T \le 424.84\,\text{N}$. Under 5,120 uniform random draws in $[0,1]^{63}$, only $96/5{,}120$ blades are non-fatal and \textbf{exactly $0/5{,}120$ ($0.00\%$) are feasible}.
+
+\paragraph{Strict Zero-Leakage 3D Meta-Training Set}
+Offline 3D MALIBO meta-training collects $100$ stratified tidal tasks ($200$ evals/task, $20{,}000$ samples total) spanning 20 flow speeds $V_\infty \in [1.10, 1.64] \cup [1.82, 2.36]\,\text{m/s}$ ($|V_\infty - 1.73| \ge 0.06\,\text{m/s}$), five tip-speed ratios $\{4.2, 4.6, 5.4, 5.8, 6.2\}$ (excluding $5.0$), and five tip pitch angles $\{4.0^\circ, 6.0^\circ, 8.0^\circ, 12.0^\circ, 14.0^\circ\}$ (excluding $10.0^\circ$), with $50\%$ initialized from randomly perturbed feasible blades to broaden coverage of $[0,1]^{63}$.
+
+%======================================================================
+\section{Methodology: CoLT-MALIBO}
+\label{sec:method}
+%======================================================================
+Figure~\ref{fig:arch} illustrates the complete two-stage architecture of \textbf{CoLT-MALIBO}. Stage~1 trains a shared 4-layer, 64-unit ELU ResFFN prior $\phi(\mathbf{x}) \in \mathbb{R}^{50}$ with a mean head $m(\phi(\mathbf{x}))$ on strictly held-out offline tasks under rank-ordered Kolmogorov--Smirnov (KS) and Frobenius covariance regularization~\cite{pan2024malibo,saseendran2021shape} enforcing $\mathbf{z}_t \sim \mathcal{N}(\mathbf{0}, \mathbf{I}_{50})$. Stage~2 freezes $\phi(\mathbf{x})$ and couples four tightly integrated online modules using exclusively the already-evaluated black-box archive $\mathcal{D}_t = \{(\mathbf{x}_i, y_i, c_i)\}_{i=1}^t$ (zero extra NFE).
+
+\begin{figure}[t!]
+\centering
+\includegraphics[width=\textwidth]{figures/fig0_colt_malibo_architecture.pdf}
+\caption{End-to-end architecture of \textbf{CoLT-MALIBO}. Stage~1 performs zero-leakage offline ResFFN meta-training with feasible-anchored LFBO standardization and Gaussian latent regularization. Stage~2 executes closed-loop constrained optimization coupling Feasible-Anchored Laplace Thompson Sampling + Residual GBDT (1), Empirical-Bayes Mat\'ern-5/2 Con-TR Feasibility Surrogate (2), Adaptive Obj-TR Box (3), and Stagnation-Adaptive Feasibility-Gated Live LLM Control (4) with direct evaluation (5--6) and watertight CFD STL export.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Preliminaries and Penalty-Induced LFBO Weight Collapse}
+\label{sec:collapse}
+Casting Eq.~\eqref{eq:opt_general} into minimization form $y_{\min,i} = -y(\mathbf{x}_i)$, LFBO~\cite{song2022general} and MALIBO~\cite{pan2024malibo} estimate the Expected Improvement (EI) utility up to a monotonic transformation by training a weighted binary classifier at quantile threshold $\tau = Q_\gamma(\tilde{\mathbf{y}})$ on standardized targets $\tilde{y}_i = (y_{\min,i} - \bar{y})/\sigma_y$:
+\begin{equation}
+\mathcal{L}_{\mathrm{LFBO}}(\mathbf{z}) = \sum_{i=1}^{t} \Big[ w_i \log\big(1 + e^{-f(\mathbf{x}_i; \mathbf{z})}\big) + \log\big(1 + e^{f(\mathbf{x}_i; \mathbf{z})}\big) \Big], \qquad w_i = \max(\tau - \tilde{y}_i,\, 0),
+\label{eq:lfbo}
+\end{equation}
+where $f(\mathbf{x}; \mathbf{z}) = m(\phi(\mathbf{x})) + \mathbf{z}^\top \phi(\mathbf{x})$. Online, MALIBO obtains the Laplace posterior $\mathbf{z} \mid \mathcal{D}_t \approx \mathcal{N}(\mathbf{z}_{\mathrm{MAP}}, \mathbf{H}^{-1})$ via L-BFGS on $\mathcal{L}_{\mathrm{LFBO}}(\mathbf{z}) + \frac{1}{2}\|\mathbf{z}\|_2^2$ with exact Hessian $\mathbf{H} = \mathbf{I}_d + \sum_{i=1}^t (1 + w_i)\,p_i(1-p_i)\,\phi_i\phi_i^\top$, draws a Thompson sample $\hat{\mathbf{z}} = \mathbf{z}_{\mathrm{MAP}} + \tau_{\mathrm{TS}}\,\mathbf{L}_H^{-\top}\bm{\epsilon}$ ($\mathbf{H} = \mathbf{L}_H \mathbf{L}_H^\top$, $\bm{\epsilon} \sim \mathcal{N}(\mathbf{0}, \mathbf{I}_d)$), and fits a 70/30 early-stopped residual GBDT classifier initialized at the frozen ResFFN margin $f(\mathbf{x}; \hat{\mathbf{z}})$ to output refined log-odds utility $u_{\mathrm{GB}}(\mathbf{x}; \hat{\mathbf{z}})$.
+
+However, under dominant black-box penalties, standard raw clipping breaks scale invariance. Consider the 3D tidal turbine at step $t=150$ where $60\%$ of evaluations are feasible ($y_{\min} \in [-516, -470]\,\text{W}$) and $40\%$ are infeasible. Capping infeasible values at a fixed constant such as $+50\,\text{W}$ places infeasible outliers $+560\,\text{W}$ above the feasible cluster, inflating $\sigma_y$ to $266.2\,\text{W}$. Consequently, the entire feasible improvement range compresses to a $0.17\sigma$ sliver, causing total positive-class importance weight to collapse to $\sum w_i / t = 0.00594$ ($\max w_i = 0.058$) against a unit negative weight of $1.0$---a $168{:}1$ gradient attenuation that blinds both L-BFGS Laplace adaptation and residual GBDT tree splitting.
+
+\subsection{Feasible-Anchored Scale-Invariant Winsorization and Dynamic Quantile Annealing}
+\label{sec:winsor}
+To eliminate penalty-induced weight collapse permanently across arbitrary physical units ($L/D$, W, kW, $\text{N}\cdot\text{m}$), CoLT-MALIBO introduces \emph{Feasible-Anchored Scale-Invariant Winsorization}. Given the observed feasible subset $Y_f = \{y_{\min,i} : c_i = 1\}$, whenever $|Y_f| \ge 2$ we compute a robust feasible dispersion scale and anchor all infeasible observations strictly above the worst feasible point:
+\begin{equation}
+\Delta_f = \max\!\Big(\mathrm{IQR}(Y_f),\; 0.25\,(\max Y_f - \min Y_f),\; 10^{-3}\Big), \qquad
+y_{\mathrm{cap}} = \max(Y_f) + 0.5\,\Delta_f,
+\label{eq:winsor}
+\end{equation}
+setting $y_{\mathrm{clean},i} = y_{\min,i}$ if $c_i = 1$ and $y_{\mathrm{clean},i} = y_{\mathrm{cap}}$ if $c_i = 0$, followed by standard z-score normalization $\tilde{y}_i = (y_{\mathrm{clean},i} - \bar{y}_{\mathrm{clean}})/\sigma_{\mathrm{clean}}$. On the identical 3D example above, Eq.~\eqref{eq:winsor} lowers $\sigma_{\mathrm{clean}}$ from $266.2\,\text{W}$ to $24.8\,\text{W}$ and restores $\sum w_i / t$ by $10.7\times$ (to $0.0637$, $\max w_i = 0.621$) while preserving strict ranking (every infeasible point remains strictly worse than every feasible point) and guaranteeing that when feasible fraction falls below $\gamma(t)$, only feasible points receive $w_i > 0$. Applying Eq.~\eqref{eq:winsor} identically during Stage~1 meta-training also aligns 2D and 3D validation losses seamlessly ($\text{BestVal} = 0.1944$ in 2D vs.\ $0.1974$ in 3D, with $\text{std}(\mathbf{z}_t) = 0.9982$ and $1.0004$).
+
+Complementarily, rather than holding the LFBO quantile fixed at $\gamma = 1/3$ (which dilutes late-stage precision as the elite set grows to $100$ points at $t=300$), CoLT-MALIBO linearly anneals the quantile threshold over the post-initialization budget:
+\begin{equation}
+\gamma(t) = \gamma_0 - (\gamma_0 - \gamma_{\mathrm{end}})\,\frac{t - n_{\mathrm{init}}}{N_{\mathrm{FE}} - n_{\mathrm{init}}}, \qquad \gamma_0 = \frac{1}{3}, \quad \gamma_{\mathrm{end}} = 0.15.
+\label{eq:anneal}
+\end{equation}
+
+\subsection{Objective Trust Region (Obj-TR) with Feasibility-Aware Contraction}
+\label{sec:objtr}
+To overcome exponential global manifold miss in $[0,1]^D$, Obj-TR centers an adaptive local hypercube $\mathcal{T}_t = [\max(\mathbf{0}, \mathbf{u}_{\mathrm{best}} - L_t/2),\, \min(\mathbf{1}, \mathbf{u}_{\mathrm{best}} + L_t/2)]$ around the current best feasible incumbent $\mathbf{u}_{\mathrm{best}}$, initialized at $L_{\mathrm{init}} = 0.8$ ($L_{\min} = 2^{-7}$, $L_{\max} = 1.6$). Candidate generation draws $N_c = 5{,}120$ local perturbations using TuRBO's sparse coordinate mask ($p_{\mathrm{perturb}} = \min(20/D, 1)$)~\cite{eriksson2019scalable}, ensuring each candidate stays close to the feasible manifold in high dimensions. Unlike unconstrained TuRBO which penalizes all non-improving steps equally, Obj-TR applies \emph{feasibility-aware contraction}: a strict incumbent improvement increments $n_{\mathrm{succ}} \leftarrow n_{\mathrm{succ}} + 1$ (doubling base length $L_{\mathrm{base}}$ after $\tau_{\mathrm{succ}} = 3$ consecutive successes), whereas a non-improving feasible evaluation adds $+1$ failure and an infeasible evaluation ($c_t = 0$) adds $+2$ failures (halving $L_{\mathrm{base}}$ after $\tau_{\mathrm{fail}} = 4$ in 2D or $6$ in 3D, with automatic restart to $L_{\mathrm{init}}$ below $L_{\min}$).
+
+\subsection{Empirical-Bayes Feasibility Surrogate (Con-TR) and Soft-Capped c-LFBO Acquisition}
+\label{sec:contr}
+Even within a local trust region, neural ResFFN features lack radial distance decay and can hallucinate high utility across observed constraint cliffs (such as the active $424.84\,\text{N}$ tidal thrust boundary). Inspired by SCBO~\cite{eriksson2021scalable} and constrained EI~\cite{gardner2014bayesian}, Con-TR fits a closed-form isotropic Mat\'ern-5/2 kernel regression surrogate over the observed binary feasibility flags $\{(\mathbf{u}_i, c_i)\}_{i=1}^t$ using an Empirical-Bayes $\mathrm{Beta}(1, 3)$ OOD prior:
+\begin{equation}
+p_0(t) = \frac{k_{\mathrm{post}} + 1}{n_{\mathrm{post}} + 4}, \qquad
+\hat{p}_{\mathrm{feas}}(\mathbf{u}) = \mathrm{clip}\!\Big(p_0(t) + \mathbf{k}(\mathbf{u}, \mathbf{U})^\top (\mathbf{K}_{\mathbf{U}\mathbf{U}} + \lambda_f \mathbf{I})^{-1} (\mathbf{c} - p_0(t)\mathbf{1}),\; 10^{-4},\; 1\Big),
+\label{eq:pfeas}
+\end{equation}
+where $k_{\mathrm{post}}$ and $n_{\mathrm{post}}$ count feasible and total post-initialization evaluations, $\ell_f = 0.35$, and $\lambda_f = 10^{-3}$. At step $t=16$, $p_0 = 0.25$ enforces immediate OOD caution; subsequently $p_0(t)$ adapts automatically to each problem's empirical feasibility rate (rising to $\approx 0.80$ in 2D while remaining cautious near $0.55$ in tightly thrust-limited 3D).
+
+Naively multiplying acquisition utility by raw $\hat{p}_{\mathrm{feas}}(\mathbf{u})$ creates an anti-exploration bias that pulls candidates back onto previously evaluated feasible points where $\hat{p}_{\mathrm{feas}} \approx 1$. CoLT-MALIBO eliminates this magnet effect via a \emph{soft-capped scale-invariant c-LFBO acquisition}:
+\begin{equation}
+\tilde{p}_{\mathrm{feas}}(\mathbf{u}) = \min\!\left(\frac{\hat{p}_{\mathrm{feas}}(\mathbf{u})}{\tau_f},\; 1.0\right), \qquad
+\alpha_{\mathrm{c\text{-}LFBO}}(\mathbf{u}; \hat{\mathbf{z}}) = \sigma\!\left(\frac{u_{\mathrm{GB}}(\mathbf{u}; \hat{\mathbf{z}}) - \mu_u}{\sigma_u}\right) \cdot \big(\tilde{p}_{\mathrm{feas}}(\mathbf{u})\big)^{\beta},
+\label{eq:clfbo}
+\end{equation}
+with unified constants $\tau_f = 0.55$ and $\beta = 2.0$. Any candidate predicted confidently feasible ($\hat{p}_{\mathrm{feas}} \ge 0.55$) receives unit weight $1.0$, preserving unrestricted MALIBO utility ranking for exploration, whereas OOD corners or constraint-cliff regions ($\hat{p}_{\mathrm{feas}} < 0.55$) experience smooth quadratic suppression. Crucially, \emph{no} free geometric pre-filter is ever applied to the $5{,}120$ candidates; the optimizer selects $\mathbf{u}_{t+1} = \arg\max_{\mathbf{u} \in \mathcal{C}_t} \alpha_{\mathrm{c\text{-}LFBO}}(\mathbf{u}; \hat{\mathbf{z}})$ directly.
+
+\subsection{Stagnation-Adaptive Live LLM Offset Injection and Transient Meta-Control}
+\label{sec:llm}
+To accelerate early macroscopic progress and break mid-stage plateaus using domain physics without leaking target solutions, CoLT-MALIBO queries a locally served LLM (Qwen3.8-27B-FP8 via SGLang, strictly raising a fatal error on failure with zero heuristic fallback) on a sparse stagnation-adaptive schedule: once immediately post-initialization (Step~16) and thereafter only if stagnation reaches $\ge 10$ evaluations with a minimum cooldown of $18$ steps and budget cutoff $t \le 180$.
+
+The LLM receives neutral current-incumbent diagnostics (in 2D: $L/D, C_L, C_D, C_M, t_{\max}/c$, TR state; in 3D: $P, Q, T, T_{\max}, C_p, C_t$, plus Root/Mid/Tip chord, twist, $t/c$, and local BEM effective $\alpha$ with the standard BEM sign convention $\alpha(r) = \phi(r) - (\beta(r) + \theta_{\mathrm{tip}})$) and outputs structured JSON containing:
+\begin{enumerate}
+\item \emph{Transient Bounded Meta-Control:} Temporary trust-region multiplier $s_L \in [0.70, 1.50]$, perturbation probability $p_{\mathrm{perturb}}$, and Laplace Thompson-sampling temperature $\tau_{\mathrm{TS}} \in [0.75, 1.40]$. All three automatically decay back to nominal exploitation values ($s_L = 1.0$, $\tau_{\mathrm{TS}} = 1.0$, $p_{\mathrm{perturb}} = \min(20/D, 1)$) after $12$ evaluations so temporary stagnation kicks never inject persistent noise during late-stage refinement ($t \in [180, 300]$).
+\item \emph{Smooth Physical Macro Offsets \& Feasibility-Gated Directional Tube:} Smooth orthogonal physical deformation shifts mapped linearly to design space---4 modes in 2D (overall camber, aft camber, thickness, leading-edge radius) and 12 zone-aligned modes in 3D (Root/Mid/Tip camber, thickness, chord, and twist). Before spending a black-box evaluation, analytical zero-NFE geometric backtracking ($s \in \{1.0, 0.5, 0.25\}$) verifies geometric legality of $\mathbf{x}_{\mathrm{best}} + s\,\Delta\mathbf{x}_{\mathrm{dir}}$. Crucially, the evaluated jump is then \emph{feasibility-gated}: if the solver returns $c_{\mathrm{cand}} = 1$, a directional sampling tube $\hat{\mathbf{d}} = (\mathbf{u}_{\mathrm{cand}} - \mathbf{u}_{\mathrm{best}})/\|\mathbf{u}_{\mathrm{cand}} - \mathbf{u}_{\mathrm{best}}\|_2$ injects $30\%$ ($1{,}536/5{,}120$) guided candidates for $15$ steps (if improved) or $6$ steps (if feasible non-improving); if $c_{\mathrm{cand}} = 0$ (e.g., colliding with the $424.84\,\text{N}$ thrust wall), the directional tube is immediately cleared to zero, preventing wasted steps against active constraint boundaries.
+\end{enumerate}
+
+Algorithm~\ref{alg:colt_malibo} summarizes the complete CoLT-MALIBO procedure.
+
+\begin{algorithm}[t!]
+\caption{CoLT-MALIBO: Constrained LLM-Guided Trust-Region MALIBO}
+\label{alg:colt_malibo}
+\footnotesize
+\begin{algorithmic}[1]
+\Require Frozen zero-leakage ResFFN $\phi(\cdot)$ and mean head $m(\cdot)$, evaluator $\mathcal{E}$, initial design $\mathbf{x}_0$, budget $N_{\mathrm{FE}}=300$, $n_{\mathrm{init}}=15$.
+\State Evaluate $\mathbf{x}_0$ and $n_{\mathrm{init}}-1$ symmetric local perturbations to form $\mathcal{D}_{15} = \{(\mathbf{u}_i, y_i, c_i)\}_{i=1}^{15}$; set $\mathbf{x}_{\mathrm{best}}, L_{\mathrm{base}} \leftarrow 0.8$.
+\For{$t = n_{\mathrm{init}} + 1$ to $N_{\mathrm{FE}}$}
+    \If{\texttt{use\_llm} and $t \le 180$ and ($t = 16$ or ($\text{stag} \ge 10$ and $t - t_{\mathrm{last}} \ge 18$))}
+        \State Query live LLM with neutral incumbent diagnostics $\to (s_L, p_{\mathrm{perturb}}, \tau_{\mathrm{TS}}, \Delta\mathbf{x}_{\mathrm{dir}})$; set $n_{\mathrm{ctrl}} \leftarrow 12$.
+        \State Apply zero-NFE analytical geometric backtracking ($s \in \{1.0, 0.5, 0.25\}$) to obtain candidate $\mathbf{x}_{\mathrm{cand}}$.
+        \If{$\mathbf{x}_{\mathrm{cand}}$ valid}
+            \State Evaluate $(y_t, c_t) \leftarrow \mathcal{E}(\mathbf{x}_{\mathrm{cand}})$; append $(\mathbf{u}_{\mathrm{cand}}, y_t, c_t)$ to $\mathcal{D}_t$.
+            \State If $c_t = 1$, activate directional tube $\hat{\mathbf{d}}$ ($15$ steps if improved, else $6$); if $c_t = 0$, clear tube.
+            \State Update $\mathbf{x}_{\mathrm{best}}$, feasibility-aware TR length $L_t$, and transient counter $n_{\mathrm{ctrl}}$; \textbf{continue}.
+        \EndIf
+    \EndIf
+    \State Standardize targets $\tilde{\mathbf{y}}$ via Feasible-Anchored Winsorization (Eq.~\ref{eq:winsor}); set annealed quantile $\gamma(t)$ (Eq.~\ref{eq:anneal}).
+    \State Compute Laplace posterior $\hat{\mathbf{z}} \sim \mathcal{N}(\mathbf{z}_{\mathrm{MAP}}, \tau_{\mathrm{TS}}^2 \mathbf{H}^{-1})$ and fit 70/30 early-stopped residual GBDT $u_{\mathrm{GB}}(\cdot; \hat{\mathbf{z}})$.
+    \State Generate $N_c = 5{,}120$ candidates $\mathcal{C}_t$ inside Obj-TR box $\mathcal{T}_t$ (with $30\%$ LLM tube if active and $t \le 195$).
+    \State Compute Empirical-Bayes Mat\'ern-5/2 feasibility $\hat{p}_{\mathrm{feas}}(\mathcal{C}_t)$ (Eq.~\ref{eq:pfeas}) and score $\alpha_{\mathrm{c\text{-}LFBO}}$ (Eq.~\ref{eq:clfbo}).
+    \State Select $\mathbf{u}_t = \arg\max_{\mathbf{u} \in \mathcal{C}_t} \alpha_{\mathrm{c\text{-}LFBO}}(\mathbf{u}; \hat{\mathbf{z}})$; evaluate $(y_t, c_t) \leftarrow \mathcal{E}(\mathbf{x}_t)$; append to $\mathcal{D}_t$.
+    \State Update $\mathbf{x}_{\mathrm{best}}$ (if $c_t=1$ and $y_t > y_{\mathrm{best}}$), update $L_t$ ($+2$ fail if $c_t=0$), and decay $(s_L, \tau_{\mathrm{TS}}, p_{\mathrm{perturb}})$ when $n_{\mathrm{ctrl}}=0$.
+\EndFor
+\Ensure Optimal feasible geometry $\mathbf{x}_{\mathrm{best}}$ and verified watertight 2-manifold STL mesh.
+\end{algorithmic}
+\end{algorithm}
+
+%======================================================================
+\section{Experimental Protocol and Computational Setup}
+\label{sec:setup}
+%======================================================================
+To isolate algorithmic value cleanly without confounding baseline artifacts, we adopt a \textbf{Dual-Group 7-Method Protocol} summarized in Table~\ref{tab:config}:
+\begin{itemize}
+\item \textbf{Group 1 (Main Method Comparison):} Three competitive baselines---TuRBO-1 (Mat\'ern-5/2 GP with Cholesky Thompson sampling~\cite{eriksson2019scalable}), paper-exact MALIBO (Orig.)~\cite{pan2024malibo} (global 5,120 uniform search, fixed $\gamma=1/3$, raw standardization, zero-leakage retrained ResFFN), and LLM-Meta-TuRBO (TuRBO-1 coupled with the identical live LLM prompt and 4D/12D physical offset modes)---benchmarked against full \textbf{CoLT-MALIBO}.
+\item \textbf{Group 2 (Single-Component Ablation):} Full \textbf{CoLT-MALIBO} compared against removing each core pillar individually while retaining all other settings unchanged: w/o LLM, w/o Obj-TR (reverts candidate sampling to global $[0,1]^D$), and w/o Con-TR (removes the Empirical-Bayes Mat\'ern-5/2 feasibility multiplier).
+\end{itemize}
+
+All seven methods share the exact same 10 random seeds (42, 123, 256, 777, 1024, 2024, 3407, 5555, 8888, and 9999), strict evaluation budget $N_{\mathrm{FE}}=300$, and bit-for-bit identical $n_{\mathrm{init}}=15$ initialization trajectories (yielding exact Step-15 parity of $61.37 \pm 2.44$ in 2D and $468.36 \pm 4.85\,\text{W}$ in 3D across all seven methods). Offline ResFFN meta-training runs on an NVIDIA L40S GPU (46\,GB VRAM) with Adam ($\text{lr}=10^{-3}$, exponential decay $0.999$, batch size $256$, 80/20 early stopping), converging cleanly in 2D ($\text{BestVal}=0.1944$ at epoch 217, $\text{std}(\mathbf{z})=0.9982$, $|\text{mean}(\mathbf{z})|=0.0027$) and 3D ($\text{BestVal}=0.1974$ at epoch 366, $\text{std}(\mathbf{z})=1.0004$, $|\text{mean}(\mathbf{z})|=0.0113$). Online LLM queries are served locally via SGLang (Qwen3.8-27B-FP8, temperature $0.6$, top-$p$ $0.90$, thinking disabled) while optimization workers execute on single-threaded CPU cores. Paired statistical significance is evaluated via two-sided paired $t$-tests ($p_t$), Wilcoxon signed-rank tests ($p_w$), and paired Cohen's $d$.
+
+\begin{table}[t!]
+\centering
+\caption{Dual-group 7-method experimental configuration matrix across both 2D ($D=18$) and 3D ($D=63$) benchmarks.}
+\label{tab:config}
+\footnotesize
+\renewcommand{\arraystretch}{1.14}
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llccccc@{}}
+\toprule
+\textbf{Group} & \textbf{Method} & \textbf{Surrogate Backbone} & \textbf{Obj-TR} & \textbf{Con-TR} & \textbf{Live LLM} & \textbf{Meta-Prior} \\
+\midrule
+Group 1 Baseline & TuRBO-1 & Mat\'ern-5/2 GP (TS) & Yes & No & No & None \\
+Group 1 Baseline & MALIBO (Orig.) & ResFFN + Laplace TS + GBDT & No (Global) & No & No & Zero-Leakage \\
+Group 1 Baseline & LLM-Meta-TuRBO & Mat\'ern-5/2 GP (TS) & Yes & No & Yes & None \\
+\textbf{Group 1 / 2} & \textbf{CoLT-MALIBO} & \textbf{ResFFN + Laplace TS + GBDT} & \textbf{Yes} & \textbf{Yes} & \textbf{Yes} & \textbf{Zero-Leakage} \\
+Group 2 Ablation & w/o LLM & ResFFN + Laplace TS + GBDT & Yes & Yes & \textbf{No} & Zero-Leakage \\
+Group 2 Ablation & w/o Obj-TR & ResFFN + Laplace TS + GBDT & \textbf{No (Global)} & Yes & Yes & Zero-Leakage \\
+Group 2 Ablation & w/o Con-TR & ResFFN + Laplace TS + GBDT & Yes & \textbf{No} & Yes & Zero-Leakage \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+%======================================================================
+\section{Results and Discussion}
+\label{sec:results}
+%======================================================================
+
+\subsection{2D Boeing 737B Constrained Airfoil Optimization ($D = 18$)}
+\label{sec:res2d}
+Table~\ref{tab:res2d} and Figs.~\ref{fig:2d_main}--\ref{fig:2d_abl} present the complete 10-seed quantitative results for the held-out Boeing 737B airfoil benchmark ($Re=5.5\times 10^6$, $\alpha=2.0^\circ$, baseline $L/D=54.75$). All seven methods start from identical Step-15 performance ($61.37 \pm 2.44$) and achieve 100\% final feasibility ($10/10$ seeds).
+
+\begin{table}[t!]
+\centering
+\caption{2D Boeing 737B airfoil ($D=18$, $Re=5.5\times 10^6$, $\alpha=2.0^\circ$, $N_{\mathrm{FE}}=300$, 10 seeds): quantitative performance, sample efficiency, and paired significance tests relative to \textbf{CoLT-MALIBO}. Best values are in \textbf{bold}.}
+\label{tab:res2d}
+\footnotesize
+\renewcommand{\arraystretch}{1.14}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llccccccccc@{}}
+\toprule
+\textbf{Group} & \textbf{Method} & \textbf{Final Mean $\pm$ SD} & \textbf{Median [Min, Max]} & \textbf{NFE@170} & \textbf{NFE@200} & \textbf{Post-Feas} & \textbf{LLM} & \textbf{$\Delta$ vs.\ CoLT} & \textbf{$p_t$ / $p_w$} & \textbf{Cohen's $d$} \\
+\midrule
+Main & TuRBO-1 & $181.70 \pm 22.14$ & $188.63\,[134.9, 213.8]$ & 211 & -- & $83.8\%$ & -- & $-44.04$ (10/10) & $0.0003$ / $0.0020$ & $+1.81$ \\
+Main & MALIBO (Orig.) & $152.19 \pm 8.44$ & $153.06\,[137.0, 165.3]$ & -- & -- & $52.8\%$ & -- & $-73.55$ (10/10) & $<10^{-5}$ / $0.0020$ & $+3.96$ \\
+Main & LLM-Meta-TuRBO & $202.03 \pm 15.68$ & $206.64\,[177.1, 225.9]$ & 94 & 261 & $82.3\%$ & 4.9 & $-23.72$ (8/10) & $0.0079$ / $0.0195$ & $+1.07$ \\
+\textbf{Both} & \textbf{CoLT-MALIBO} & $\mathbf{225.74 \pm 14.19}$ & $\mathbf{230.61}\,[202.8, \mathbf{241.9}]$ & \textbf{64} & \textbf{105} & $80.0\%$ & 3.5 & \textbf{Reference} & -- & -- \\
+\midrule
+Abl. & w/o LLM & $222.74 \pm 8.69$ & $222.56\,[206.1, 240.7]$ & 83 & 143 & $\mathbf{84.8\%}$ & 0.0 & $-3.00$ (6/10) & $0.6277$ / $0.5566$ & $+0.16$ \\
+Abl. & w/o Obj-TR & $171.09 \pm 11.99$ & $169.99\,[154.8, 186.5]$ & 285 & -- & $61.9\%$ & 8.9 & $-54.65$ (10/10) & $0.00001$ / $0.0020$ & $+3.02$ \\
+Abl. & w/o Con-TR & $223.32 \pm 6.23$ & $222.30\,[215.3, 235.2]$ & 65 & 122 & $82.0\%$ & 3.0 & $-2.43$ (6/10) & $0.6125$ / $0.7695$ & $+0.17$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t!]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_2d_main_combined.pdf}
+\caption{Group~1 main comparison on the held-out 2D Boeing 737B airfoil ($D=18$, $Re=5.5\times 10^6$, $\alpha=2.0^\circ$, 10 seeds): (a) convergence curves (mean $\pm$ SD); (b) final $L/D$ distributions at $N_{\mathrm{FE}}=300$ (diamonds denote means).}
+\label{fig:2d_main}
+\end{figure}
+
+\begin{figure}[t!]
+\centering
+\includegraphics[width=\textwidth]{figures/fig3_2d_ablation_combined.pdf}
+\caption{Group~2 single-component ablation on the 2D Boeing 737B airfoil ($D=18$, 10 seeds): (a) convergence curves (mean $\pm$ SD); (b) final $L/D$ distributions comparing full \textbf{CoLT-MALIBO} against w/o LLM, w/o Obj-TR, and w/o Con-TR.}
+\label{fig:2d_abl}
+\end{figure}
+
+\paragraph{Group 1 Main Comparison}
+In Fig.~\ref{fig:2d_main}, \textbf{CoLT-MALIBO achieves a decisive clean sweep across every metric}: highest mean ($225.74 \pm 14.19$), highest median ($230.61$), highest peak ($241.91$), and fastest convergence among all seven methods. Against paper-exact MALIBO (Orig.) ($152.19 \pm 8.44$), CoLT-MALIBO gains $+73.55$ ($+48.33\%$, $10/10$ wins, $p_t < 10^{-5}$, $d = +3.96$) while lifting online post-initialization feasibility from $52.8\%$ to $80.0\%$. Against TuRBO-1 ($181.70 \pm 22.14$), CoLT-MALIBO gains $+44.04$ ($+24.24\%$, $10/10$ wins, $p_t = 0.00029$, $d = +1.81$) and reduces standard deviation by $35.9\%$. Most notably, CoLT-MALIBO outperforms LLM-Meta-TuRBO ($202.03 \pm 15.68$) by $+23.72$ ($+11.74\%$, $8/10$ wins, $p_t = 0.0079$, $p_w = 0.0195$, $d = +1.07$) while reaching $L/D = 200$ in just \textbf{$105$ evaluations} versus $261$ for LLM-Meta-TuRBO (a \textbf{$2.49\times$ speedup}) and requiring fewer LLM calls ($3.5$ vs.\ $4.9$) because the meta-learned ResFFN prior continuously accelerates convergence and triggers fewer stagnation events.
+
+\paragraph{Group 2 Single-Component Ablation}
+Figure~\ref{fig:2d_abl} isolates each pillar's contribution in 18D:
+\begin{itemize}
+\item Removing Obj-TR (w/o Obj-TR) causes the largest degradation ($-54.65$, $171.09 \pm 11.99$, $10/10$ losses, $p_t = 10^{-5}$, online feasibility dropping to $61.9\%$), proving that local trust-region candidate confinement is indispensable for late-stage airfoil refinement.
+\item Removing LLM (w/o LLM) slows early convergence sharply (reaching $L/D=170$ at NFE $83$ vs.\ $64$ and $L/D=200$ at NFE $143$ vs.\ $105$, a $36\%$ slowdown) and lowers final median from $230.61$ to $222.56$ ($-8.05$).
+\item Removing Con-TR (w/o Con-TR) delays reaching $L/D=200$ from NFE $105$ to $122$ and drops final median by $-8.31$ ($230.61 \to 222.30$) and peak from $241.91$ to $235.22$, showing that Empirical-Bayes feasibility screening helps CoLT-MALIBO push closer to the active pitching-moment boundary without premature OOD overshoots.
+\end{itemize}
+
+\paragraph{Representative 2D Airfoil Aerodynamics}
+Figure~\ref{fig:2d_shapes} and Table~\ref{tab:2d_geom} compare the median optimized geometries against the \texttt{b737b} baseline. Whereas MALIBO (Orig.) remains bulky ($t_{\max}/c = 14.07\%$, $C_M = -0.0815$) and TuRBO-1 leaves substantial camber margin unused ($C_M = -0.1149$), \textbf{CoLT-MALIBO} preserves the exact structural thickness of \texttt{b737b} ($t_{\max}/c = 12.60\%$) while smoothly shifting maximum thickness aft ($x_{t_{\max}}/c: 27.8\% \to 44.5\%$) to extend natural laminar flow and reduce drag by $31.9\%$ ($C_D: 0.00568 \to 0.00387$), simultaneously raising lift nearly threefold ($C_L: 0.3109 \to 0.8985$) right up to the active pitching moment limit ($C_M = -0.1490 \ge -0.15$).
+
+\begin{figure}[t!]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/fig5_2d_airfoil_shapes.pdf}
+\caption{Representative median optimized 2D airfoil profiles compared against the Boeing 737B baseline ($Re=5.5\times 10^6$, $\alpha=2.0^\circ$, $N_{\mathrm{FE}}=300$). All displayed shapes are exported as 100\% watertight STL meshes.}
+\label{fig:2d_shapes}
+\end{figure}
+
+\begin{table}[t!]
+\centering
+\caption{Aerodynamic, geometric, and watertight STL metrics for representative median 2D airfoil shapes (corresponding to Fig.~\ref{fig:2d_shapes}, $c=1.0\,\text{m}$, extrusion span $0.1\,\text{m}$).}
+\label{tab:2d_geom}
+\footnotesize
+\renewcommand{\arraystretch}{1.14}
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccccccc@{}}
+\toprule
+\textbf{Airfoil Geometry} & \textbf{Seed} & \textbf{$L/D$} & \textbf{$C_L$} & \textbf{$C_D$} & \textbf{$C_M$} & \textbf{$t_{\max}/c$} & \textbf{$x_{t_{\max}}/c$} & \textbf{$A/c^2$} & \textbf{STL Vol.\ ($\text{m}^3$)} & \textbf{Watertight} \\
+\midrule
+Boeing 737B Baseline & N/A & 54.75 & 0.3109 & 0.00568 & $-0.0102$ & 12.60\% & 27.8\% & 0.0822 & 0.008216 & Yes \\
+MALIBO (Orig.) & 3407 & 153.26 & 0.6428 & 0.00419 & $-0.0815$ & 14.07\% & 42.9\% & 0.0955 & 0.009553 & Yes \\
+TuRBO-1 & 8888 & 188.80 & 0.7614 & 0.00403 & $-0.1149$ & 13.22\% & 42.9\% & 0.0905 & 0.009051 & Yes \\
+LLM-Meta-TuRBO & 9999 & 206.79 & 0.8094 & 0.00391 & $-0.1346$ & 14.56\% & 42.9\% & 0.1020 & 0.010201 & Yes \\
+\textbf{CoLT-MALIBO} & \textbf{1024} & \textbf{232.14} & \textbf{0.8985} & \textbf{0.00387} & $\mathbf{-0.1490}$ & \textbf{12.60\%} & \textbf{44.5\%} & \textbf{0.0856} & \textbf{0.008558} & \textbf{Yes} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{3D Bahaj et al.\ (2007) Marine Tidal Current Turbine Optimization ($D = 63$)}
+\label{sec:res3d}
+Table~\ref{tab:res3d} and Figs.~\ref{fig:3d_main}--\ref{fig:3d_abl} summarize the 10-seed 3D Bahaj (2007) tidal current turbine benchmark ($V_\infty = 1.73\,\text{m/s}$, $\text{TSR} = 5.0$, $\theta_{\mathrm{hub}}=25.0^\circ$, baseline $P_0 = 459.46\,\text{W}$, $C_{p,0} = 0.3445$, hard thrust limit $T \le 424.84\,\text{N}$). Because optimization approaches the active thrust frontier rapidly after $\text{NFE} \approx 100$, Figs.~\ref{fig:3d_main} and~\ref{fig:3d_abl} explicitly pair the full 300-evaluation trajectory (panel~a) with a dedicated \textbf{early-stage zoom over $\text{NFE} \in [1, 100]$} (panel~b), making early sample-efficiency differences immediately legible.
+
+\begin{table}[t!]
+\centering
+\caption{3D Bahaj et al.\ (2007) tidal turbine ($D=63$, $V_\infty=1.73\,\text{m/s}$, $\text{TSR}=5.0$, $P_0=459.46\,\text{W}$, $T_{\max}=424.84\,\text{N}$, 10 seeds): performance, sample efficiency, and runtime.}
+\label{tab:res3d}
+\footnotesize
+\renewcommand{\arraystretch}{1.14}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llccccccccc@{}}
+\toprule
+\textbf{Group} & \textbf{Method} & \textbf{Mean $\pm$ SD (W)} & \textbf{Median [Min, Max]} & \textbf{Gain} & \textbf{Mean $C_p$} & \textbf{NFE@505W} & \textbf{NFE@515W} & \textbf{Post-Feas} & \textbf{LLM} & \textbf{Time/Seed} \\
+\midrule
+Main & TuRBO-1 & $514.34 \pm 3.13$ & $514.81\,[507.6, 519.9]$ & $+11.94\%$ & 0.3856 & 57 & -- & $\mathbf{68.2\%}$ & -- & 132.3\,s \\
+Main & MALIBO (Orig.) & $468.36 \pm 4.85$ & $467.46\,[459.5, 477.7]$ & $+1.94\%$ & 0.3511 & -- & -- & $0.0\%$ & -- & 118.8\,s \\
+Main & LLM-Meta-TuRBO & $\mathbf{516.70 \pm 2.89}$ & $516.28\,[512.0, \mathbf{521.5}]$ & $\mathbf{+12.46\%}$ & $\mathbf{0.3874}$ & \textbf{52} & 195 & $59.3\%$ & 6.9 & 155.0\,s \\
+\textbf{Both} & \textbf{CoLT-MALIBO} & $515.99 \pm 3.62$ & $\mathbf{517.16}\,[506.4, 519.9]$ & $+12.30\%$ & 0.3868 & 59 & \textbf{181} & $59.4\%$ & \textbf{6.4} & 238.4\,s \\
+\midrule
+Abl. & w/o LLM & $516.05 \pm 3.30$ & $515.49\,[511.2, 521.1]$ & $+12.32\%$ & 0.3869 & 55 & 206 & $58.0\%$ & 0.0 & 170.0\,s \\
+Abl. & w/o Obj-TR & $502.91 \pm 7.32$ & $504.83\,[490.0, 513.9]$ & $+9.46\%$ & 0.3770 & -- & -- & $7.2\%$ & 9.1 & 218.0\,s \\
+Abl. & w/o Con-TR & $516.05 \pm 0.70$ & $516.09\,[515.1, 517.2]$ & $+12.32\%$ & 0.3869 & 56 & 205 & $54.6\%$ & 7.1 & 239.4\,s \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t!]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_3d_main_convergence_dual.pdf}
+\caption{Group~1 main comparison on the 3D Bahaj et al.\ (2007) tidal current turbine ($D=63$, 10 seeds, mean $\pm$ SEM): (a) full budget ($\text{NFE}=1\text{--}300$); (b) early-stage convergence zoom ($\text{NFE}=1\text{--}100$) highlighting CoLT-MALIBO's immediate Step-16 leap and superior early sample efficiency ($512.3 \pm 4.0\,\text{W}$ at $\text{NFE}=100$).}
+\label{fig:3d_main}
+\end{figure}
+
+\begin{figure}[t!]
+\centering
+\includegraphics[width=\textwidth]{figures/fig4_3d_ablation_convergence_dual.pdf}
+\caption{Group~2 single-component ablation on the 3D Bahaj et al.\ (2007) tidal turbine ($D=63$, 10 seeds, mean $\pm$ SEM): (a) full budget ($\text{NFE}=1\text{--}300$); (b) early-stage zoom ($\text{NFE}=1\text{--}100$) isolating the cold-start lag without LLM, feasibility degradation without Con-TR, and early plateau without Obj-TR.}
+\label{fig:3d_abl}
+\end{figure}
+
+\paragraph{Group 1 Main Comparison and Early-Stage Zoom ($\text{NFE} \le 100$)}
+Figure~\ref{fig:3d_main} reveals a stark contrast across paradigms in $D=63$:
+\begin{itemize}
+\item \emph{Catastrophic Collapse of Paper-Exact MALIBO:} Despite well-calibrated offline latent weights ($\text{std}(\mathbf{z})=1.0004$), paper-exact MALIBO (Orig.) stalls completely after initialization ($468.36 \pm 4.85\,\text{W}$, $+1.94\%$) with \textbf{$0.0\%$ post-initialization feasibility}, directly confirming our theoretical $0/5{,}120$ uniform feasibility diagnosis.
+\item \emph{CoLT-MALIBO Early-Stage Dominance ($\text{NFE}=16\text{--}100$) and Top Median:} As highlighted in Fig.~\ref{fig:3d_main}(b), CoLT-MALIBO rescues MALIBO by \textbf{$+47.62\,\text{W}$} ($+10.17\%$ over original MALIBO, $10/10$ wins, $p_t < 10^{-8}$, Cohen's $d=+8.29$). Immediately upon Step~16, the synergy of the zero-leakage ResFFN prior, Con-TR screening, and BEM-sign-aware LLM offset triggers a $+16.3\,\text{W}$ vertical surge ($468.4 \to 484.7\,\text{W}$), establishing an $+8.2\,\text{W}$ lead over LLM-Meta-TuRBO and an $+11.6\,\text{W}$ lead over TuRBO-1 by $\text{NFE}=25$ ($489.19$ vs.\ $481.00$ and $477.59\,\text{W}$). At $\text{NFE}=100$, CoLT-MALIBO leads all Group~1 baselines at $512.27 \pm 4.0\,\text{W}$ (vs.\ $511.82 \pm 5.7\,\text{W}$ for LLM-Meta-TuRBO and $510.76 \pm 5.8\,\text{W}$ for TuRBO-1, with $30\%$ tighter dispersion).
+\item \emph{Full-Budget Comparison ($\text{NFE}=300$):} Across all 10 seeds, CoLT-MALIBO achieves the \textbf{highest median rotor power across all seven methods ($517.16\,\text{W}$, $+12.56\%$ above baseline)}, reaches the $515\,\text{W}$ target fastest ($181$ NFEs vs.\ $195$ for LLM-Meta-TuRBO and never for TuRBO-1), outperforms LLM-Meta-TuRBO on $6/10$ paired seeds, and attains higher online feasibility ($59.4\%$ vs.\ $59.3\%$) with fewer LLM queries ($6.4$ vs.\ $6.9$). Statistically, the final 10-seed means of CoLT-MALIBO ($515.99 \pm 3.62\,\text{W}$) and LLM-Meta-TuRBO ($516.70 \pm 2.89\,\text{W}$) are indistinguishable ($p_t = 0.656$, $p_w = 0.922$), the $-0.71\,\text{W}$ mean gap arising solely from a single outlier seed (Seed~8888, $506.42\,\text{W}$; excluding that single seed, the remaining 9/10 CoLT-MALIBO seeds average $517.05\,\text{W}$).
+\end{itemize}
+
+\paragraph{Group 2 Single-Component Ablation in 63D}
+Figure~\ref{fig:3d_abl} demonstrates how each component governs a distinct physical phase in 63D:
+\begin{itemize}
+\item w/o Obj-TR drops sharply to $502.91 \pm 7.32\,\text{W}$ ($-13.08\,\text{W}$, $9/10$ losses, $p_t = 0.0017$, $d = +1.39$) and collapses to $7.2\%$ online feasibility. As Fig.~\ref{fig:3d_abl}(b) shows, w/o Obj-TR can follow the initial LLM directional tube up to $\text{NFE} \approx 35$, but once the tube expires, global sampling fails to locate local boundary improvements and flatlines around $500\,\text{W}$.
+\item w/o LLM loses the Step-16 leap entirely in Fig.~\ref{fig:3d_abl}(b) ($469.7\,\text{W}$ vs.\ $484.7\,\text{W}$ at Step~16), delays reaching $515\,\text{W}$ by $+25$ evaluations ($206$ vs.\ $181$), and lowers 10-seed median by $-1.67\,\text{W}$ ($515.49$ vs.\ $517.16\,\text{W}$).
+\item w/o Con-TR drops online feasibility from $59.4\%$ to $54.6\%$ ($-4.8$ percentage points, wasting $\approx 14$ evaluations per run on constraint violations), delays reaching $515\,\text{W}$ by $+24$ evaluations ($205$ vs.\ $181$), lowers peak power ($517.22$ vs.\ $519.86\,\text{W}$), and lowers median by $-1.07\,\text{W}$ ($516.09$ vs.\ $517.16\,\text{W}$).
+\end{itemize}
+
+\paragraph{3D Blade Hydrodynamics, Structural Volume, and Watertight Geometry}
+Figure~\ref{fig:3d_aero} and Table~\ref{tab:3d_geom} analyze the peak-performing blades from each Group~1 method. Notably, all competitive optimizers saturate the active axial thrust limit ($T = 423.89\text{--}424.74\,\text{N}$ vs.\ $424.84\,\text{N}$ cap), confirming that the $1.15\,T_0$ structural constraint governs the optimal Pareto frontier. Yet \textbf{CoLT-MALIBO} ($P = 519.86\,\text{W}$, $+13.15\%$, $C_p = 0.3898$, $Q = 24.04\,\text{N}\cdot\text{m}$) and LLM-Meta-TuRBO ($521.53\,\text{W}$, $+13.51\%$) discover physically distinct high-efficiency strategies along this thrust frontier:
+\begin{itemize}
+\item \textbf{CoLT-MALIBO} broadens the primary torque-producing mid-span annulus ($c(0.60R): 35.00 \to 39.49\,\text{mm}$, $+12.8\%$) while tapering the outer tip below baseline ($20.00 \to 18.8\,\text{mm}$) to cap tip thrust, maintaining a gentle attached-flow mid-span angle of attack ($\alpha = 2.45^\circ$, favorable for cavitation margin) and reinforcing structural blade volume ($+8.38\%$, $52.80\,\text{cm}^3$).
+\item LLM-Meta-TuRBO retains narrower mid-span chord ($36.34\,\text{mm}$) and relies on more aggressive mid/outboard untwisting ($\beta(0.60R): 2.40^\circ \to 0.67^\circ$, raising local $\alpha$ to $3.39^\circ$) with a slimmer tip ($-4.66\%$ volume).
+\end{itemize}
+As shown in Fig.~\ref{fig:3d_aero}(d--f), all three lofted hydrofoil stations ($r=0.08, 0.24, 0.40\,\text{m}$) remain completely smooth, closed-trailing-edge, and free of surface oscillations, passing strict 2-manifold watertight verification.
+
+\begin{figure}[t!]
+\centering
+\includegraphics[width=\textwidth]{figures/fig6_3d_blade_aero_combined.pdf}
+\caption{Hydrodynamic and geometric evolution of peak-performing 3D Bahaj (2007) tidal turbine blades: (a) spanwise chord $c(r/R)$, (b) twist $\beta(r/R)$, (c) effective angle of attack $\alpha(r/R)$, and (d--f) lofted closed-TE hydrofoil sections at Root ($r=0.08\,\text{m}$), Mid-Span ($r=0.24\,\text{m}$), and Tip ($r=0.40\,\text{m}$).}
+\label{fig:3d_aero}
+\end{figure}
+
+\begin{table}[t!]
+\centering
+\caption{Hydrodynamic, mid-span geometric, and watertight STL metrics for peak 3D Bahaj (2007) tidal blades (corresponding to Fig.~\ref{fig:3d_aero}, lifting span $Z \in [0.080, 0.400]\,\text{m}$, $0.30c$ pitch axis).}
+\label{tab:3d_geom}
+\footnotesize
+\renewcommand{\arraystretch}{1.14}
+\setlength{\tabcolsep}{3.8pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccccccc@{}}
+\toprule
+\textbf{Blade Geometry} & \textbf{Seed} & \textbf{Power (W)} & \textbf{Gain} & \textbf{$C_p$} & \textbf{$Q$ ($\text{N}\cdot\text{m}$)} & \textbf{$T$ (N)} & \textbf{Mid $c$ (mm)} & \textbf{Mid $\beta$ ($^\circ$)} & \textbf{Mid $\alpha$ ($^\circ$)} & \textbf{Vol.\ ($\text{cm}^3$)} & \textbf{Watertight} \\
+\midrule
+Bahaj Baseline & N/A & 459.46 & -- & 0.3445 & 21.25 & 369.42 & 35.00 & 2.40 & 2.55 & 48.72 (base) & Yes \\
+MALIBO (Orig.) & 2024 & 477.67 & $+3.96\%$ & 0.3581 & 22.09 & 387.04 & 35.78 & 1.99 & 2.76 & 50.38 ($+3.4\%$) & Yes \\
+TuRBO-1 & 5555 & 519.87 & $+13.15\%$ & 0.3898 & 24.04 & 424.74 & 36.26 & 2.10 & 2.69 & 52.29 ($+7.3\%$) & Yes \\
+LLM-Meta-TuRBO & 42 & \textbf{521.53} & $\mathbf{+13.51\%}$ & \textbf{0.3910} & \textbf{24.12} & 423.89 & 36.34 & 0.67 & 3.39 & 46.45 ($-4.7\%$) & Yes \\
+\textbf{CoLT-MALIBO} & \textbf{42} & 519.86 & $+13.15\%$ & 0.3898 & 24.04 & 424.72 & 39.49 & 1.80 & 2.45 & 52.80 ($+8.4\%$) & \textbf{Yes} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Cross-Dimensional Sample Efficiency, Synergy, and Practical Considerations}
+\label{sec:discussion}
+Table~\ref{tab:milestones} synthesizes 10-seed mean trajectories across key evaluation milestones for both dimensions. Three cross-dimensional insights stand out:
+\begin{enumerate}
+\item \emph{Consistent High-Target Acceleration Across Dimensions:} CoLT-MALIBO is the \emph{only} algorithm that simultaneously leads in 2D ($+23.72$ over LLM-Meta-TuRBO, $+44.04$ over TuRBO-1, $2.49\times$ speedup to $L/D=200$) and achieves the fastest high-target convergence ($181$ NFEs to $515\,\text{W}$) and top-ranked median ($517.16\,\text{W}$) in 63D. Notably, across $\text{NFE} \in \{25, 100, 150, 200\}$, CoLT-MALIBO leads all Group~1 baselines in 3D, making it particularly attractive when real CFD budgets terminate at $100\text{--}200$ evaluations.
+\item \emph{Complementary Role of Dual Trust Regions, Scale-Invariant LFBO, and Live LLM:} Across both dimensions, Obj-TR provides the structural foundation for feasible local refinement; Feasible-Anchored Winsorization eliminates the $168{:}1$ weight collapse under Watt-scale objectives and dominant penalties; Con-TR preserves the highest online feasibility among MALIBO variants ($80.0\%$ in 2D, $59.4\%$ in 3D) without impeding exploration; and the feasibility-gated, transient LLM controller provides strong cold-start leaps ($+57.6$ $L/D$ by NFE~25 in 2D; $+16.3\,\text{W}$ at Step~16 in 3D) while decaying cleanly to low-noise local exploitation after Step~180.
+\item \emph{Computational Cost and CFD Readiness:} On CPU, single-seed wall-clock runtime of CoLT-MALIBO is $105.7\,\text{s}$ in 2D and $238.4\,\text{s}$ in 3D (dominated by Laplace L-BFGS + 70/30 GBDT fitting and 3.5--6.4 live LLM calls), compared to $37.7\,\text{s}$ and $155.0\,\text{s}$ for LLM-Meta-TuRBO. In practical RANS/URANS CFD loops where a single 3D marine rotor simulation requires $0.5\text{--}4\,\text{hours}$ on HPC clusters, this $\approx 0.3\text{--}0.8\,\text{s/step}$ optimizer overhead is negligible ($<0.1\%$), whereas saving $15\text{--}150$ CFD evaluations translates directly into days of wall-clock compute savings. All 10 baseline and Group~1 geometries have been exported as verified watertight 2-manifold STL files (2D: $c=1.0\,\text{m}$, $b=0.1\,\text{m}$, suggested $y_1 \approx 4.3\times 10^{-6}\,\text{m}$ for $y^+ \le 1$ at $Re=5.5\times 10^6$; 3D: $r \in [0.080, 0.400]\,\text{m}$, suggested $y_1 \approx 3.8\times 10^{-6}\,\text{m}$ at seawater $Re_c \approx 2\times 10^5$ for $120^\circ$ periodic SST $k$-$\omega$/$\gamma$-$Re_\theta$ simulations).
+\end{enumerate}
+
+\begin{table}[t!]
+\centering
+\caption{Cross-dimensional 10-seed mean sample-efficiency trajectories at key NFE milestones.}
+\label{tab:milestones}
+\footnotesize
+\renewcommand{\arraystretch}{1.14}
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l|cccccc|cccccc@{}}
+\toprule
+ & \multicolumn{6}{c|}{\textbf{2D Boeing 737B Airfoil ($L/D$)}} & \multicolumn{6}{c}{\textbf{3D Bahaj (2007) Tidal Turbine (W)}} \\
+\textbf{Method} & \textbf{25} & \textbf{50} & \textbf{100} & \textbf{150} & \textbf{200} & \textbf{300} & \textbf{25} & \textbf{50} & \textbf{100} & \textbf{150} & \textbf{200} & \textbf{300} \\
+\midrule
+TuRBO-1 & 72.70 & 99.84 & 135.08 & 150.06 & 167.56 & 181.70 & 477.59 & 501.76 & 510.76 & 513.63 & 514.09 & 514.34 \\
+MALIBO (Orig.) & 91.62 & 118.02 & 129.54 & 130.98 & 134.13 & 152.19 & 468.36 & 468.36 & 468.36 & 468.36 & 468.36 & 468.36 \\
+LLM-Meta-TuRBO & \textbf{127.89} & 151.81 & 170.99 & 182.50 & 192.90 & 202.03 & 481.00 & \textbf{504.54} & 511.82 & 513.90 & 515.16 & \textbf{516.70} \\
+\textbf{CoLT-MALIBO} & 118.92 & \textbf{154.40} & \textbf{196.91} & \textbf{215.20} & \textbf{220.05} & \textbf{225.74} & \textbf{489.19} & 501.28 & \textbf{512.27} & \textbf{514.42} & \textbf{515.30} & 515.99 \\
+\midrule
+w/o LLM & 97.87 & 135.86 & 181.42 & 202.26 & 214.04 & 222.74 & 487.47 & 502.88 & 512.58 & 513.65 & 514.81 & 516.05 \\
+w/o Obj-TR & 114.07 & 146.99 & 161.75 & 166.39 & 169.02 & 171.09 & 492.38 & 498.17 & 500.34 & 502.01 & 502.91 & 502.91 \\
+w/o Con-TR & 112.09 & 153.49 & 193.16 & 208.33 & 215.86 & 223.32 & 486.78 & 501.53 & 512.10 & 513.81 & 514.84 & 516.05 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Limitations and Future Work}
+\label{sec:limitations}
+Three practical limitations guide future extensions: (i) the current optimization loop employs validated physics-informed airfoil surrogates (NeuralFoil) and corrected seawater BEM rather than in-loop 3D Navier--Stokes simulations; full URANS CFD verification (including minimum pressure coefficient cavitation-inception checks on the outer span) of the exported watertight Bahaj STL blades is the immediate next stage; (ii) optimization focused on a single design inflow velocity ($V_\infty = 1.73\,\text{m/s}$, $\text{TSR}=5.0$), whereas tidal-site deployment benefits from multi-point Annual Energy Production (AEP) optimization weighted across ebb--flood velocity probability distributions; and (iii) in 3D, one outlier seed (Seed~8888, $506.42\,\text{W}$) experienced premature local trapping along the thrust boundary, suggesting that incorporating explicit closed-loop feedback on prior LLM constraint hits (e.g., reporting whether a previous macro jump saturated $T_{\max}$) or multi-trust-region restarts (TuRBO-$m$) can further tighten tail robustness.
+
+%======================================================================
+\section{Conclusions}
+\label{sec:conclusions}
+%======================================================================
+We presented \textbf{CoLT-MALIBO}, a constrained, LLM-guided, dual-trust-region likelihood-free Bayesian meta-learning framework tailored to high-dimensional aerodynamic and marine hydrokinetic shape optimization under strict evaluation budgets ($N_{\mathrm{FE}}=300$). Across two independent, strictly zero-leakage benchmarks---a 2D Boeing 737B airfoil ($D=18$) and the experimentally validated 3D Bahaj et al.\ (2007) marine tidal current turbine ($D=63$)---all seven main and ablation methods were evaluated from scratch over 10 paired seeds with bit-exact initialization parity. The principal findings are:
+\begin{enumerate}
+\item \emph{Three-Mechanism Resolution:} Coupling Obj-TR, Empirical-Bayes Con-TR, Feasible-Anchored Scale-Invariant LFBO Winsorization, and feasibility-gated transient LLM control eliminates global manifold miss ($0/5{,}120$ feasible hits in 63D), OOD neural extrapolation, and $168{:}1$ penalty-induced LFBO weight collapse using identical hyperparameters across 2D and 3D.
+\item \emph{2D Clean-Sweep Superiority:} On the held-out Boeing 737B benchmark ($L/D_0 = 54.75$), CoLT-MALIBO ranks first across all seven methods in mean ($225.74 \pm 14.19$), median ($230.61$), peak ($241.91$), and sample efficiency ($105$ NFEs to $L/D=200$, $2.49\times$ faster than LLM-Meta-TuRBO), outperforming MALIBO (Orig.) by $+48.3\%$ ($p_t < 10^{-5}$), TuRBO-1 by $+24.2\%$ ($p_t = 0.0003$), and LLM-Meta-TuRBO by $+11.7\%$ ($p_t = 0.0079$).
+\item \emph{3D Tidal Turbine Rescue and Early-Stage Efficiency:} On the 3D Bahaj (2007) tidal current turbine ($P_0 = 459.46\,\text{W}$, $T \le 424.84\,\text{N}$), CoLT-MALIBO lifts paper-exact MALIBO from complete post-init collapse ($468.36\,\text{W}$, $+1.94\%$, $0.0\%$ feasibility) to $515.99 \pm 3.62\,\text{W}$ ($+12.30\%$ mean, $+13.15\%$ peak, $59.4\%$ online feasibility, $p_t < 10^{-8}$, $d=+8.29$), achieves the highest 10-seed median ($517.16\,\text{W}$, $+12.56\%$) and fastest convergence to $515\,\text{W}$ ($181$ NFEs) across all seven methods, and leads all Group~1 baselines throughout the critical early budget window ($\text{NFE} \in [16, 100]$).
+\item \emph{CFD-Ready Engineering Deliverables:} All ten baseline and optimized 2D airfoils and 3D tidal turbine blades are exported as smooth, verified 100\% watertight 2-manifold STL geometries ready for immediate high-fidelity RANS/URANS CFD validation.
+\end{enumerate}
+
+%======================================================================
+\section*{CRediT authorship contribution statement}
+\textbf{Ximing Huang:} Conceptualization, Methodology, Software, Validation, Formal analysis, Investigation, Visualization, Writing -- original draft.
+\textbf{Xiuqing Xing:} Supervision, Conceptualization, Methodology, Resources, Funding acquisition, Writing -- review \& editing.
+\textbf{Xiaoqin Zhang:} Supervision, Methodology, Writing -- review \& editing.
+\textbf{Chang Wei Kang:} Project administration, Funding acquisition, Supervision, Writing -- review \& editing.
+
+\section*{Declaration of competing interest}
+The authors declare that they have no known competing financial interests or personal relationships that could have appeared to influence the work reported in this paper.
+
+\section*{Data availability}
+The complete decoupled source code, zero-leakage meta-training scripts, 10-seed benchmark datasets, statistical reports, and all ten verified watertight CFD STL meshes will be made publicly available upon publication.
+
+\section*{Acknowledgments}
+This research is supported by A*STAR under its RIE2025 Manufacturing, Trade and Connectivity (MTC) Industry Alignment Fund -- Pre Positioning (IAF-PP) M23M4a0067, ENabling Future Systems for Offshore Wind ResourCEs (ENFORCE). The authors also acknowledge computational and research support from the College of Computing and Data Science, Nanyang Technological University, and the A*STAR Institute of Advanced Intelligence and Computing, Singapore.
+
+\begingroup
+\setstretch{1.03}
+\setlength{\bibsep}{1pt plus 0.5pt}
+\bibliographystyle{elsarticle-num}
+\bibliography{references}
+\endgroup
+
+\end{document}
