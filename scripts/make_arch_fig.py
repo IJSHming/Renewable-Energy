@@ -74,7 +74,7 @@ def main():
     # --- Stage 1 boxes ---
     box(ax, 0.024, 0.775, 0.242, 0.150,
         "Multi-Task Meta-Dataset",
-        "2D: 250 tasks (5 airfoils $\\neq$ B737B)\n3D: 100 tidal tasks ($V$, TSR, pitch $\\neq$ test)\nFeasible-Anchored LFBO Standardization",
+        "2D: 250 tasks (5 airfoils $\\neq$ B737B)\n3D: 100 wind tasks ($V$, TSR, pitch $\\neq$ test)\nFeasible-Anchored LFBO Standardization",
         "#FFFFFF", "#2563EB", "#1E40AF")
 
     box(ax, 0.024, 0.585, 0.242, 0.145,
@@ -91,8 +91,8 @@ def main():
         "#FFFFFF", "#EA580C", "#9A3412")
 
     box(ax, 0.024, 0.155, 0.242, 0.155,
-        "3D Tidal Turbine ($D = 63$ B-Spline)",
-        "Bahaj (2007) 0.8 m Marine Rotor\n$V_\\infty=1.73$ m/s, $\\mathrm{TSR}=5.0$, $\\theta_{\\mathrm{hub}}=25^\\circ$\n31-Cosine BEM | $T \\leq 1.15\\,T_0$ | STL",
+        "3D Wind Turbine ($D = 63$ B-Spline)",
+        "Perturbed DTU 10 MW (Madsen 2019)\n$V_\\infty=8.0$ m/s, $6.69$ rpm ($\\mathrm{TSR}=7.81$)\n31-Cos BEM | $T\\leq 1.25T_0, M\\leq 1.20M_0$",
         "#FFFFFF", "#EA580C", "#9A3412")
 
     box(ax, 0.024, 0.050, 0.242, 0.075,
